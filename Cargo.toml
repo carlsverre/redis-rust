@@ -218,6 +218,10 @@ name = "server-persistent"
 path = "src/bin/server_persistent.rs"
 
 [[bin]]
+name = "antithesis-workload"
+path = "src/bin/antithesis_workload.rs"
+
+[[bin]]
 name = "shadow-proxy"
 path = "src/bin/shadow_proxy.rs"
 

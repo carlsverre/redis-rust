@@ -1,0 +1,71 @@
+services:
+  redis-node-0:
+    image: ${NODE_IMAGE:-redis-rust-antithesis-node}:${IMAGE_TAG:-dev}
+    hostname: redis-node-0
+    environment:
+      REDIS_PORT: "6379"
+      REDIS_STORE_TYPE: "memory"
+      REPLICATION_ENABLED: "true"
+      REPLICA_ID: "0"
+      CLUSTER_SIZE: "3"
+      GOSSIP_PORT: "7000"
+      GOSSIP_INTERVAL_MS: "100"
+      REPLICATION_PEERS: "redis-node-1:7000,redis-node-2:7000"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "printf '*1\\r\\n$4\\r\\nPING\\r\\n' | nc -q1 localhost 6379 | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  redis-node-1:
+    image: ${NODE_IMAGE:-redis-rust-antithesis-node}:${IMAGE_TAG:-dev}
+    hostname: redis-node-1
+    environment:
+      REDIS_PORT: "6379"
+      REDIS_STORE_TYPE: "memory"
+      REPLICATION_ENABLED: "true"
+      REPLICA_ID: "1"
+      CLUSTER_SIZE: "3"
+      GOSSIP_PORT: "7000"
+      GOSSIP_INTERVAL_MS: "100"
+      REPLICATION_PEERS: "redis-node-0:7000,redis-node-2:7000"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "printf '*1\\r\\n$4\\r\\nPING\\r\\n' | nc -q1 localhost 6379 | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  redis-node-2:
+    image: ${NODE_IMAGE:-redis-rust-antithesis-node}:${IMAGE_TAG:-dev}
+    hostname: redis-node-2
+    environment:
+      REDIS_PORT: "6379"
+      REDIS_STORE_TYPE: "memory"
+      REPLICATION_ENABLED: "true"
+      REPLICA_ID: "2"
+      CLUSTER_SIZE: "3"
+      GOSSIP_PORT: "7000"
+      GOSSIP_INTERVAL_MS: "100"
+      REPLICATION_PEERS: "redis-node-0:7000,redis-node-1:7000"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "printf '*1\\r\\n$4\\r\\nPING\\r\\n' | nc -q1 localhost 6379 | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  workload:
+    image: ${WORKLOAD_IMAGE:-redis-rust-antithesis-workload}:${IMAGE_TAG:-dev}
+    hostname: workload
+    environment:
+      REDIS_CLUSTER_NODES: "redis-node-0:6379,redis-node-1:6379,redis-node-2:6379"
+      WORKLOAD_PREFIX: "ant"
+    depends_on:
+      redis-node-0:
+        condition: service_healthy
+      redis-node-1:
+        condition: service_healthy
+      redis-node-2:
+        condition: service_healthy

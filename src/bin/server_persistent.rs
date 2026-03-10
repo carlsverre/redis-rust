@@ -28,6 +28,7 @@
 //! | GOSSIP_PORT | 7000 | Port for gossip protocol |
 //! | CLUSTER_SIZE | 3 | Number of replicas in StatefulSet |
 //! | SERVICE_NAME | redis-rust-headless | Headless service name |
+//! | REPLICATION_PEERS | - | Comma-separated gossip peers for non-Kubernetes deployments |
 //!
 //! ## WAL (Write-Ahead Log)
 //!
@@ -59,12 +60,12 @@ use redis_sim::observability::{init_tracing, shutdown, DatadogConfig};
 use redis_sim::production::{GossipManager, ReplicatedShardedState};
 use redis_sim::redis::{Command, RespCodec, RespValue};
 use redis_sim::replication::{ConsistencyLevel, GossipState, ReplicationConfig};
+use redis_sim::streaming::wal_actor::spawn_wal_actor;
+use redis_sim::streaming::wal_config::{FsyncPolicy, WalConfig};
+use redis_sim::streaming::wal_store::LocalWalStore;
 use redis_sim::streaming::{
     create_integration, ObjectStoreType, StreamingConfig, StreamingIntegrationTrait, WorkerHandles,
 };
-use redis_sim::streaming::wal_config::{FsyncPolicy, WalConfig};
-use redis_sim::streaming::wal_store::LocalWalStore;
-use redis_sim::streaming::wal_actor::spawn_wal_actor;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -140,9 +141,11 @@ impl ClusterConfig {
         // Parse replica ID from POD_NAME (e.g., "redis-rust-0" -> 0)
         let replica_id = Self::parse_replica_id_from_env().min(REPLICA_ID_MAX);
 
-        // Build peer list from Kubernetes DNS
+        // Prefer an explicit peer list for non-Kubernetes deployments.
+        // Fall back to StatefulSet DNS construction for Kubernetes.
         let peers = if enabled {
-            Self::build_peer_list(replica_id, cluster_size, gossip_port)
+            Self::explicit_peer_list_from_env()
+                .unwrap_or_else(|| Self::build_peer_list(replica_id, cluster_size, gossip_port))
         } else {
             vec![]
         };
@@ -262,6 +265,26 @@ impl ClusterConfig {
             }
         }
         peers
+    }
+
+    /// Parse an explicit comma-separated peer list from REPLICATION_PEERS.
+    ///
+    /// This supports docker compose and Antithesis deployments where peers have
+    /// stable service names but not Kubernetes StatefulSet DNS.
+    fn explicit_peer_list_from_env() -> Option<Vec<String>> {
+        let peers = std::env::var("REPLICATION_PEERS").ok()?;
+        let parsed: Vec<String> = peers
+            .split(',')
+            .map(str::trim)
+            .filter(|peer| !peer.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+
+        if parsed.is_empty() {
+            None
+        } else {
+            Some(parsed)
+        }
     }
 
     /// Convert to ReplicationConfig
@@ -586,7 +609,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             // High-water mark: max timestamp from object store segments
             // (stats doesn't expose this directly, so we replay all WAL entries;
             // CRDT idempotency makes duplicate replay safe)
-            let wal_entries = replay_rotator.recover_all_entries()
+            let wal_entries = replay_rotator
+                .recover_all_entries()
                 .map_err(|e| format!("WAL replay failed: {}", e))?;
 
             if !wal_entries.is_empty() {
@@ -599,7 +623,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         }
                     }
                 }
-                info!("WAL replay: {} entries recovered from local WAL", deltas.len());
+                info!(
+                    "WAL replay: {} entries recovered from local WAL",
+                    deltas.len()
+                );
                 state.apply_recovered_state(None, deltas);
                 info!("After WAL replay: {} keys", state.key_count().await);
             } else {
@@ -1013,6 +1040,29 @@ mod tests {
         std::env::remove_var("POD_NAME");
         std::env::remove_var("POD_NAMESPACE");
         std::env::remove_var("SERVICE_NAME");
+    }
+
+    #[test]
+    fn test_explicit_peer_list_from_env() {
+        let _guard = ENV_LOCK.lock().unwrap();
+
+        std::env::set_var(
+            "REPLICATION_PEERS",
+            "redis-node-1:7000, redis-node-2:7000,,redis-node-3:7000 ",
+        );
+
+        let peers = ClusterConfig::explicit_peer_list_from_env().unwrap();
+
+        assert_eq!(
+            peers,
+            vec![
+                "redis-node-1:7000".to_string(),
+                "redis-node-2:7000".to_string(),
+                "redis-node-3:7000".to_string(),
+            ]
+        );
+
+        std::env::remove_var("REPLICATION_PEERS");
     }
 
     /// Test cluster config to replication config conversion
